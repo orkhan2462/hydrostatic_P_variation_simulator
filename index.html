@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Hydrostatic Force & Center of Pressure</title>
+    <style>
+        body { font-family: 'Segoe UI', Arial, sans-serif; background-color: #1a1a24; color: #eee; padding: 20px; display: flex; flex-direction: column; align-items: center; margin: 0; }
+        h2 { margin-top: 0; color: #fff; }
+        p { color: #bbb; max-width: 800px; text-align: center; margin-bottom: 20px;}
+        
+        .layout { display: flex; gap: 30px; flex-wrap: wrap; justify-content: center; max-width: 1100px; width: 100%;}
+        
+        #canvas-container { position: relative; background: #eef7ff; border: 2px solid #444; border-radius: 8px; overflow: hidden; box-shadow: 0px 15px 25px rgba(0,0,0,0.5); }
+        canvas { display: block; }
+        
+        .panel { background: #333344; padding: 20px; border-radius: 8px; width: 380px; box-shadow: 0px 10px 20px rgba(0,0,0,0.4); border: 1px solid #555; display: flex; flex-direction: column; gap: 15px;}
+        .panel h3 { margin: 0; border-bottom: 2px solid #555; padding-bottom: 10px; font-size: 18px; color: #fff;}
+        
+        .control-group { background: rgba(0,0,0,0.2); padding: 10px 15px; border-radius: 6px; }
+        .control-group label { display: flex; justify-content: space-between; font-weight: bold; margin-bottom: 8px; font-size: 14px; }
+        input[type="range"] { width: 100%; cursor: pointer; }
+        
+        .readout-box { background: #111; padding: 15px; border-radius: 6px; font-family: monospace; font-size: 15px; border: 1px solid #444; line-height: 1.6;}
+        .highlight-y { color: #f4d03f; } /* Centroid */
+        .highlight-yp { color: #ff4757; } /* Center of Pressure */
+        .highlight-f { color: #2ed573; } /* Force */
+        
+        .legend { display: flex; flex-direction: column; gap: 5px; font-size: 13px; background: #222; padding: 10px; border-radius: 6px; border: 1px solid #444;}
+        .legend-item { display: flex; align-items: center; gap: 10px; }
+        .color-box { width: 15px; height: 15px; border-radius: 3px; }
+    </style>
+</head>
+<body>
+
+    <h2>Hydrostatic Force on a Vertical Planar Surface</h2>
+    <p>Adjust the depth and dimensions of the rectangular gate. Watch how the linear pressure distribution creates a resultant force (F<sub>R</sub>) that always acts exactly at the Center of Pressure (y<sub>p</sub>), which sits slightly below the geometric Centroid (h<sub>c</sub>).</p>
+
+    <div class="layout">
+        <div id="canvas-container">
+            <canvas id="hydroCanvas" width="550" height="600"></canvas>
+        </div>
+
+        <div class="panel">
+            <h3>Gate Parameters</h3>
+            
+            <div class="control-group">
+                <label><span>Depth to Top Edge (d):</span> <span id="val-depth">2.0 m</span></label>
+                <input type="range" id="param-depth" min="0" max="10" step="0.5" value="2.0">
+            </div>
+            
+            <div class="control-group">
+                <label><span>Gate Height (H):</span> <span id="val-height">4.0 m</span></label>
+                <input type="range" id="param-height" min="1" max="8" step="0.5" value="4.0">
+            </div>
+            
+            <div class="control-group">
+                <label><span>Gate Width (W):</span> <span id="val-width">3.0 m</span></label>
+                <input type="range" id="param-width" min="1" max="10" step="0.5" value="3.0">
+            </div>
+
+            <div class="legend">
+                <div class="legend-item"><div class="color-box" style="background: #4facfa;"></div> Linear Pressure Vectors</div>
+                <div class="legend-item"><div class="color-box" style="background: #f4d03f;"></div> Geometric Centroid (h<sub>c</sub>)</div>
+                <div class="legend-item"><div class="color-box" style="background: #ff4757;"></div> Center of Pressure (y<sub>p</sub>) & F<sub>R</sub></div>
+            </div>
+
+            <div class="readout-box">
+                <div><strong>Area (A):</strong> <span id="out-area">0.00</span> m²</div>
+                <div><strong>Centroid Depth (<span class="highlight-y">h<sub>c</sub></span>):</strong> <span id="out-hc" class="highlight-y">0.00</span> m</div>
+                <div><strong>Area Moment (I<sub>xc</sub>):</strong> <span id="out-ixc">0.00</span> m⁴</div>
+                <hr style="border-color:#333; margin: 10px 0;">
+                <div><strong>Center of Pressure (<span class="highlight-yp">y<sub>p</sub></span>):</strong> <span id="out-yp" class="highlight-yp">0.00</span> m</div>
+                <div><strong>Resultant Force (<span class="highlight-f">F<sub>R</sub></span>):</strong> <span id="out-fr" class="highlight-f">0.00</span> kN</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('hydroCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Physics Constants
+        const rho = 1000; // kg/m^3
+        const g = 9.81;   // m/s^2
+
+        // Canvas Mapping (Pixels per meter)
+        const ppm = 30; 
+        const waterLevelY = 50; // Pixel Y coordinate of the water surface
+        const tankBottomY = 550; // Pixel Y coordinate of the tank bottom
+        const wallX = 150; // Pixel X coordinate of the wall/gate
+
+        function updatePhysics() {
+            // Get values
+            const d = parseFloat(document.getElementById('param-depth').value);
+            const H = parseFloat(document.getElementById('param-height').value);
+            const W = parseFloat(document.getElementById('param-width').value);
+
+            // Update Labels
+            document.getElementById('val-depth').innerText = d.toFixed(1) + " m";
+            document.getElementById('val-height').innerText = H.toFixed(1) + " m";
+            document.getElementById('val-width').innerText = W.toFixed(1) + " m";
+
+            // Mathematics
+            const Area = W * H;
+            const hc = d + (H / 2); // Depth to centroid
+            const Ixc = (W * Math.pow(H, 3)) / 12; // Area moment of inertia for a rectangle
+            const yp = hc + (Ixc / (hc * Area)); // Center of pressure depth
+            const Fr_Newtons = rho * g * hc * Area; // Resultant force
+            const Fr_kN = Fr_Newtons / 1000;
+
+            // Update UI Readout
+            document.getElementById('out-area').innerText = Area.toFixed(2);
+            document.getElementById('out-hc').innerText = hc.toFixed(2);
+            document.getElementById('out-ixc').innerText = Ixc.toFixed(2);
+            document.getElementById('out-yp').innerText = yp.toFixed(3);
+            document.getElementById('out-fr').innerText = Fr_kN.toFixed(1);
+
+            drawScene(d, H, hc, yp, Fr_kN);
+        }
+
+        function drawScene(d, H, hc, yp, Fr) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 1. Draw Water Environment
+            ctx.fillStyle = 'rgba(0, 119, 255, 0.2)';
+            ctx.fillRect(0, waterLevelY, canvas.width, canvas.height - waterLevelY);
+            
+            // Water surface line & triangle symbol
+            ctx.beginPath();
+            ctx.moveTo(0, waterLevelY);
+            ctx.lineTo(canvas.width, waterLevelY);
+            ctx.strokeStyle = '#005bb5';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(wallX - 15, waterLevelY - 15);
+            ctx.lineTo(wallX, waterLevelY);
+            ctx.lineTo(wallX + 15, waterLevelY - 15);
+            ctx.closePath();
+            ctx.fillStyle = '#005bb5';
+            ctx.fill();
+
+            // 2. Draw Solid Wall
+            ctx.fillStyle = '#95a5a6';
+            ctx.fillRect(wallX - 30, waterLevelY, 30, tankBottomY - waterLevelY);
+            
+            // 3. Draw Gate (The Submerged Planar Object)
+            const gateStartY = waterLevelY + (d * ppm);
+            const gateEndY = gateStartY + (H * ppm);
+            
+            ctx.beginPath();
+            ctx.moveTo(wallX, gateStartY);
+            ctx.lineTo(wallX, gateEndY);
+            ctx.strokeStyle = '#2c3e50';
+            ctx.lineWidth = 8;
+            ctx.stroke();
+
+            // 4. Draw Linear Pressure Distribution (Trapezoid/Triangle)
+            const pressureScale = 1.5; // Scale pixels for visual width of pressure arrows
+            ctx.beginPath();
+            ctx.moveTo(wallX, gateStartY);
+            
+            // Draw discrete pressure arrows
+            const numArrows = 10;
+            for (let i = 0; i <= numArrows; i++) {
+                const currentDepth = d + (H * (i / numArrows));
+                const currentY = waterLevelY + (currentDepth * ppm);
+                const pressureMagnitude = currentDepth * pressureScale * 10; // Scaled for visual
+                
+                // Draw arrow line
+                ctx.beginPath();
+                ctx.moveTo(wallX + pressureMagnitude, currentY);
+                ctx.lineTo(wallX, currentY);
+                ctx.strokeStyle = 'rgba(79, 172, 250, 0.8)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // Arrow head
+                if(pressureMagnitude > 5) {
+                    ctx.beginPath();
+                    ctx.moveTo(wallX, currentY);
+                    ctx.lineTo(wallX + 6, currentY - 4);
+                    ctx.lineTo(wallX + 6, currentY + 4);
+                    ctx.fillStyle = 'rgba(79, 172, 250, 0.8)';
+                    ctx.fill();
+                }
+
+                // Outline of the pressure prism
+                if (i === 0) ctx.moveTo(wallX + pressureMagnitude, currentY);
+                else ctx.lineTo(wallX + pressureMagnitude, currentY);
+            }
+            // Draw the closing outline of the trapezoid
+            ctx.strokeStyle = '#005bb5';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([4, 4]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // 5. Draw Centroid (hc)
+            const hcY = waterLevelY + (hc * ppm);
+            ctx.beginPath();
+            ctx.arc(wallX, hcY, 6, 0, Math.PI * 2);
+            ctx.fillStyle = '#f4d03f';
+            ctx.fill();
+            ctx.strokeStyle = '#333';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+
+            // 6. Draw Center of Pressure (yp) & Resultant Force (FR)
+            const ypY = waterLevelY + (yp * ppm);
+            
+            // Resultant Force Arrow
+            const frArrowLength = 80;
+            ctx.beginPath();
+            ctx.moveTo(wallX + frArrowLength, ypY);
+            ctx.lineTo(wallX, ypY);
+            ctx.strokeStyle = '#ff4757';
+            ctx.lineWidth = 4;
+            ctx.stroke();
+            
+            // FR Arrow Head
+            ctx.beginPath();
+            ctx.moveTo(wallX, ypY);
+            ctx.lineTo(wallX + 12, ypY - 8);
+            ctx.lineTo(wallX + 12, ypY + 8);
+            ctx.fillStyle = '#ff4757';
+            ctx.fill();
+
+            // Label FR
+            ctx.fillStyle = '#ff4757';
+            ctx.font = 'bold 14px Arial';
+            ctx.fillText(`F_R`, wallX + frArrowLength + 10, ypY + 5);
+
+            // Draw yp marker
+            ctx.beginPath();
+            ctx.arc(wallX, ypY, 5, 0, Math.PI * 2);
+            ctx.fillStyle = '#ff4757';
+            ctx.fill();
+
+            // 7. Draw Dimension Lines (hc and yp) on the left
+            const dimX = wallX - 50;
+            
+            // hc dimension
+            drawDimension(dimX, waterLevelY, hcY, 'hc', '#d4ac0d');
+            
+            // yp dimension
+            drawDimension(dimX - 30, waterLevelY, ypY, 'yp', '#c0392b');
+        }
+
+        function drawDimension(x, yStart, yEnd, label, color) {
+            ctx.beginPath();
+            ctx.moveTo(x, yStart);
+            ctx.lineTo(x, yEnd);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // Ticks
+            ctx.beginPath(); ctx.moveTo(x - 5, yStart); ctx.lineTo(x + 5, yStart); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(x - 5, yEnd); ctx.lineTo(x + 5, yEnd); ctx.stroke();
+            
+            // Connecting line to the point
+            ctx.beginPath();
+            ctx.setLineDash([2, 4]);
+            ctx.moveTo(x, yEnd);
+            ctx.lineTo(wallX, yEnd);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Label
+            ctx.fillStyle = color;
+            ctx.font = 'bold 12px Arial';
+            ctx.fillText(label, x - 25, yStart + (yEnd - yStart) / 2 + 5);
+        }
+
+        // Event Listeners
+        document.getElementById('param-depth').addEventListener('input', updatePhysics);
+        document.getElementById('param-height').addEventListener('input', updatePhysics);
+        document.getElementById('param-width').addEventListener('input', updatePhysics);
+
+        // Initial Draw
+        updatePhysics();
+    </script>
+</body>
+</html>
